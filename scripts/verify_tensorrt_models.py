@@ -10,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from core.engine_artifacts import MODEL_SPECS, validate_bundle
+from core.inference_runtime import resolve_engine_root
 
 
 def verify_gpu_bundle(root, device_uuid):
@@ -72,7 +73,7 @@ def verify_gpu_bundle(root, device_uuid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=PROJECT_ROOT / 'model')
+    parser.add_argument('--root', type=Path, default=resolve_engine_root())
     parser.add_argument('--gpu', action='store_true', help='Explicitly run real CUDA/Engine warmups')
     parser.add_argument('--device', help='Required GPU UUID for --gpu')
     args = parser.parse_args()

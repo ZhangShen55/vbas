@@ -8,10 +8,10 @@
 
 | 能力 | 说明 | 主要模型 / 逻辑 |
 |------|------|------------------|
-| **人数检测** | 在指定多边形 ROI 内检测头部相关目标并计数 | `model/person_count.engine`（类别：Head、Top_Head、Hat、Headphones、Shoulder） |
-| **抬头 / 人脸** | ROI 内人脸框检测，用于抬头率等统计 | `model/face_count.engine` |
-| **学生行为** | 玩手机、举手、睡觉、站立、阅读等 | `model/student.engine` + 与人脸/人数并行 |
-| **老师行为** | 讲台区域人物、站/坐、板书、讲授（同主体多标签聚合） | `model/teacher_behavior.engine` |
+| **人数检测** | 在指定多边形 ROI 内检测头部相关目标并计数 | `person_count.engine`（类别：Head、Top_Head、Hat、Headphones、Shoulder） |
+| **抬头 / 人脸** | ROI 内人脸框检测，用于抬头率等统计 | `face_count.engine` |
+| **学生行为** | 玩手机、举手、睡觉、站立、阅读等 | `student.engine` + 与人脸/人数并行 |
+| **老师行为** | 讲台区域人物、站/坐、板书、讲授（同主体多标签聚合） | `teacher_behavior.engine` |
 
 - **IAS 同步任务**（`/AE/SyncTasks`）：按任务下发的多边形列表，对本地或挂载目录中的图片做人数 + 人脸，可选输出画框结果图。
 - **学生 / 老师 REST 接口**（`/ImageDetect/...`）：支持 Base64、`data:` URL、HTTP(S) 图片 URL、或 `IMAGE_ROOT` 下的相对路径；可选多边形遮罩。
@@ -42,7 +42,7 @@ vbas/
 ├── api/                    # HTTP 路由
 ├── services/               # 推理、准入和注册心跳
 ├── schemas/                # 请求与响应模型
-├── model/                  # 四件TensorRT Engine与私有manifest
+├── model/                  # 按显卡型号存放 TensorRT Engine 与私有清单
 ├── models/                 # 历史源权重，仅离线构建/对照及回退使用
 ├── scripts/                # 构建和模型保护工具
 └── openspec/
@@ -54,7 +54,7 @@ vbas/
 
 ## TensorRT 模型文件
 
-当前分支四模型统一使用TensorRT FP16 Engine，放在项目根 `model/`：person_count.engine、face_count.engine、student.engine、teacher_behavior.engine，以及manifest.json。静态校验使用 `python scripts/verify_tensorrt_models.py --root model`；真实GPU校验和直接启动命令见RUNNING.md。
+每个显卡型号目录存放四个 TensorRT FP16 Engine（`person_count.engine`、`face_count.engine`、`student.engine`、`teacher_behavior.engine`）及其 `manifest.json`。当前资产位于 `model/3090/`。静态校验运行 `python scripts/verify_tensorrt_models.py --root model/3090`。真实 GPU 校验和启动命令见 RUNNING.md。
 
 Engine及私有manifest不提交Git。源PT/ONNX留存私有构建和回退区。正式服务不使用PT模型，也不自动降级CPU；torch/torchvision仍为Ultralytics调用层依赖。固定输入为前三模型1088×1920、教师384×640，FP16 I/O、batch1；输入几何与业务兼容性以本轮实际验证记录为准，不宣称任意环境通用。
 
@@ -76,6 +76,8 @@ Engine及私有manifest不提交Git。源PT/ONNX留存私有构建和回退区�
 |------|------|
 | `IMAGE_ROOT` | 同步任务或行为接口中**相对路径图片**的根目录 |
 | `GPU_ID` | CUDA GPU编号或UUID；推荐UUID，CPU配置明确启动失败 |
+| `EngineGPUModel` | `"3090"`、`"4070"` 或 `"4090"`，选择 `model/<型号>/`，并须匹配实例实际使用的 GPU |
+| `EngineRoot` | 型号目录的父目录，留空使用项目 `model/`。旧配置省略 `EngineGPUModel` 时，显式设置的 `EngineRoot` 仍指向完整模型包目录，两项皆缺省时加载 `model/3090/` |
 | `INSTANCE_COUNT` / `WORKERS_PER_INSTANCE` | 与 `start.sh` 配合：多实例时启动 Nginx + 多个 Uvicorn（后端端口从 8981 递增） |
 | `Person_Thresd` | 人数模型各类别置信度阈值（Head、Top_Head、Hat 等） |
 | `Face_Thresd` | 人脸检测阈值 |
@@ -127,7 +129,7 @@ Engine及私有manifest不提交Git。源PT/ONNX留存私有构建和回退区�
 - `204`：站立
 - `205`：阅读
 
-**老师行为 `ObjectType` 编码**（`model/teacher_behavior.engine` + 同主体 IoU 聚合）：
+**老师行为 `ObjectType` 编码**（`teacher_behavior.engine` + 同主体 IoU 聚合）：
 
 - `100`：讲台区域检测到老师主体
 - `201`：坐着（`sit`）

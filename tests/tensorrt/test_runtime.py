@@ -1,7 +1,8 @@
 import importlib
-import os
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 class RuntimeTests(unittest.TestCase):
     def api(self):
@@ -19,8 +20,30 @@ class RuntimeTests(unittest.TestCase):
 
     def test_defaults_are_project_anchored(self):
         api=self.api()
-        self.assertEqual(api.resolve_engine_root(''),Path(api.__file__).resolve().parents[1]/'model')
+        self.assertEqual(api.resolve_engine_root(''),Path(api.__file__).resolve().parents[1]/'model/3090')
         self.assertEqual(api.resolve_engine_root('private/model'),Path(api.__file__).resolve().parents[1]/'private/model')
+
+    def test_engine_gpu_model_selects_subdirectory(self):
+        api = self.api()
+        for model in ('3090', '4070', '4090'):
+            with self.subTest(model=model):
+                self.assertEqual(api.resolve_engine_root('', model), api.PROJECT_ROOT / 'model' / model)
+                self.assertEqual(api.resolve_engine_root('private/model', model), api.PROJECT_ROOT / 'private/model' / model)
+
+    def test_engine_gpu_model_must_match_visible_gpu(self):
+        api = self.api()
+        settings = SimpleNamespace(InferenceBackend='tensorrt', InferenceHalf=True,
+                                   EngineRoot='', EngineGPUModel='4070')
+        resolver = Mock(prepare_model_path=lambda path: path)
+        cuda = Mock()
+        cuda.is_available.return_value = True
+        cuda.get_device_name.return_value = 'NVIDIA GeForce RTX 3090'
+        with patch.dict('sys.modules', {'torch': SimpleNamespace(cuda=cuda)}):
+            with patch.object(api, 'validate_bundle') as validate:
+                with self.assertRaisesRegex(ValueError, 'RTX 4070.*RTX 3090'):
+                    api.load_models(settings, resolver)
+                self.assertEqual(validate.call_args.args[0], api.PROJECT_ROOT / 'model/4070')
+        resolver.cleanup.assert_called_once_with()
 
     def test_predict_isolation_resets_nms_and_keeps_explicit_override(self):
         api=self.api()

@@ -11,12 +11,15 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--engine-root', required=True, type=Path)
+    parser.add_argument('--engine-root', type=Path, help='完整模型包目录，默认项目 model/3090')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root))
+    from core.engine_artifacts import MODEL_SPECS
+    from core.inference_runtime import resolve_engine_root
     from core.model_protection import generate_key, encrypt_model_file, AESGCM
+    engine_root = args.engine_root.resolve() if args.engine_root else resolve_engine_root()
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False, mode=0o700)
     secret_file = args.output/'temporary-test.key'
@@ -28,8 +31,8 @@ def main():
     encrypted.mkdir(mode=0o700)
     summary = {'cipher': 'AESGCM' if AESGCM is not None else 'existing_fallback', 'checks': []}
     try:
-        for model in ['person_count', 'face_count', 'student', 'teacher_behavior']:
-            encrypt_model_file(args.engine_root/model/f'{model}.engine', encrypted/f'{model}.engine.enc', secret)
+        for model in MODEL_SPECS:
+            encrypt_model_file(engine_root/f'{model}.engine', encrypted/f'{model}.engine.enc', secret)
         for tampered in [False, True]:
             if tampered:
                 path = encrypted/'teacher_behavior.engine.enc'
@@ -38,9 +41,10 @@ def main():
                 path.write_bytes(data)
             with tempfile.TemporaryDirectory(prefix='vbas-engine-check-', dir='/dev/shm') as folder:
                 text = (root/'config.toml').read_text()
+                text = re.sub(r'^EngineGPUModel\s*=.*\n', '', text, flags=re.M)
                 gpu = 'GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49'
                 text = re.sub(r'^GPU_ID\s*=.*$', f'GPU_ID = "{gpu}"\nInferenceHalf = true', text, flags=re.M)
-                text = 'InferenceBackend = "tensorrt"\nEngineRoot = '+json.dumps(str(args.engine_root.resolve()))+'\n'+text
+                text = 'InferenceBackend = "tensorrt"\nEngineRoot = '+json.dumps(str(engine_root))+'\n'+text
                 prefix, protection = text.split('[ModelProtection]', 1)
                 for key, value in {'Enabled': True, 'EncryptedModelRoot': str(encrypted),
                                    'DecryptedTempRoot': folder, 'KeyFile': str(secret_file),

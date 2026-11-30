@@ -129,6 +129,7 @@ def main():
                 test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 test.bind(('127.0.0.1', port))
             text = (root / 'config.toml').read_text()
+            text = re.sub(r'^EngineGPUModel\s*=.*\n', '', text, flags=re.M)
             text = 'InferenceBackend = '+json.dumps(args.backend)+'\nEngineRoot = '+json.dumps(args.engine_root)+'\n'+text
             substitutions = {
                 'GPU_ID': f'"{gpu}"\nInferenceHalf = true',

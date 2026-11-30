@@ -13,7 +13,9 @@ WORKERS_PER_INSTANCE = 1
 GPU_ID = "0"
 InferenceBackend = "tensorrt"
 InferenceHalf = true
-# 空字符串表示项目根目录 model/，不依赖启动cwd。
+# 按型号选择 3090、4070 或 4090。GPU_ID 应绑定对应型号的显卡。
+EngineGPUModel = "3090"
+# 空字符串表示项目根目录 model/，实际加载其型号子目录。
 EngineRoot = ""
 
 [VBAS]
@@ -77,6 +79,7 @@ ForcePostureWhenMissing = true
 # 模型静态加密开关。false 时按明文模型路径加载；true 时从 EncryptedModelRoot 解密 .enc 模型。
 Enabled = false
 # 加密模型目录。容器部署建议只读挂载到该路径。
+# 配置 EngineGPUModel 时，密文也放在该根目录下的同名型号子目录。
 EncryptedModelRoot = "/workspace/vbas/models-encrypted"
 # 临时明文模型目录。建议使用内存盘，权限会设置为 0700。
 DecryptedTempRoot = "/dev/shm/vbas-models"

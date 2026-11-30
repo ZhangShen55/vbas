@@ -5,11 +5,16 @@ from threading import RLock
 from .engine_artifacts import MODEL_SPECS, validate_bundle
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ENGINE_GPU_MODEL = '3090'
 
 
-def resolve_engine_root(value):
+def resolve_engine_root(value='', gpu_model=None):
     path = Path(value).expanduser() if value else PROJECT_ROOT / 'model'
-    return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    if gpu_model is not None or not value:
+        path = path / (gpu_model or DEFAULT_ENGINE_GPU_MODEL)
+    return path.resolve()
 
 
 def configure_device(gpu_id, environ=None):
@@ -68,23 +73,33 @@ def load_models(settings, resolver):
 
 def _load_models(settings, resolver):
     validate_runtime_options(settings)
-    root = resolve_engine_root(settings.EngineRoot)
+    gpu_model = getattr(settings, 'EngineGPUModel', None)
+    root = resolve_engine_root(settings.EngineRoot, gpu_model)
+    if not settings.EngineRoot:
+        gpu_model = gpu_model or DEFAULT_ENGINE_GPU_MODEL
     paths = {name: resolver.prepare_model_path(root / f'{name}.engine') for name in MODEL_SPECS}
     manifest = validate_bundle(root, prepared_paths=paths)
+    import torch
+    if not torch.cuda.is_available():
+        raise ValueError('TensorRT requires available CUDA; no CPU fallback')
+    gpu_name = torch.cuda.get_device_name(0)
+    if gpu_model is not None and gpu_name != f'NVIDIA GeForce RTX {gpu_model}':
+        raise ValueError(
+            f'EngineGPUModel={gpu_model!r} requires RTX {gpu_model}, but the visible GPU is {gpu_name!r}; '
+            f'model directory: {root}'
+        )
     import platform
     import numpy as np
     import tensorrt as trt
-    import torch
     import ultralytics
     from ultralytics import YOLO
-    if not torch.cuda.is_available():
-        raise ValueError('TensorRT requires available CUDA; no CPU fallback')
     actual = {'os': platform.system(), 'machine': platform.machine(), 'tensorrt': trt.__version__,
         'torch': torch.__version__, 'ultralytics': ultralytics.__version__, 'cuda': torch.version.cuda,
-        'gpu_name': torch.cuda.get_device_name(0), 'compute_capability': list(torch.cuda.get_device_capability(0))}
+        'gpu_name': gpu_name, 'compute_capability': list(torch.cuda.get_device_capability(0))}
     for key, value in actual.items():
-        if manifest['environment'][key] != value:
-            raise ValueError(f'Incompatible runtime {key}: {value!r}; rebuild or validate the target environment')
+        expected = manifest['environment'][key]
+        if expected != value:
+            raise ValueError(f'{root}: incompatible runtime {key}: expected {expected!r}, got {value!r}; rebuild or validate the target environment')
     models = {}
     for name, spec in MODEL_SPECS.items():
         model = isolate_predictions(YOLO(str(paths[name]), task='detect'), spec['shape'])

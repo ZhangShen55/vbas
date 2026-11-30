@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     InferenceHalf: bool = True
     InferenceBackend: Literal["pytorch", "tensorrt"] = "tensorrt"
     EngineRoot: str = ""
+    EngineGPUModel: Literal["3090", "4070", "4090"] | None = None
     Port: int = 8881
     GPU_ID: Union[int, str]
     Person_Thresd: Dict[str, float]
@@ -92,13 +93,13 @@ ALG_VER = "person_count_20251222_1920p/face_count(20251212)/student(20250819)"
 #已经处理任务总数
 Total_HaveProcess_Tasks = {"val": 0}
 
-_engine_root = resolve_engine_root(settings.EngineRoot)
+_engine_root = resolve_engine_root(settings.EngineRoot, settings.EngineGPUModel)
 PERSON_MODEL_PATH = str(_engine_root / 'person_count.engine')
 FACE_MODEL_PATH = str(_engine_root / 'face_count.engine')
 STUDENT_MODEL_PATH = str(_engine_root / 'student.engine')
 TEACHER_BEHAVIOR_MODEL_PATH = str(_engine_root / 'teacher_behavior.engine')
 
-model_protection_config = ModelProtectionConfig.from_mapping(getattr(settings, "ModelProtection", {}))
+model_protection_config = ModelProtectionConfig.from_mapping(settings.ModelProtection, gpu_model=settings.EngineGPUModel)
 model_path_resolver = ModelPathResolver(model_protection_config)
 try:
     _models = load_models(settings, model_path_resolver)

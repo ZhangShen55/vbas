@@ -38,11 +38,13 @@ class ModelProtectionConfig:
     cleanup_after_load: bool = True
 
     @classmethod
-    def from_mapping(cls, mapping) -> "ModelProtectionConfig":
+    def from_mapping(cls, mapping, *, gpu_model: str | None = None) -> "ModelProtectionConfig":
         if not isinstance(mapping, dict):
             mapping = {}
         enabled = _to_bool(mapping.get("Enabled", False))
         encrypted_root = _optional_path(mapping.get("EncryptedModelRoot"))
+        if encrypted_root is not None and gpu_model is not None:
+            encrypted_root = encrypted_root / gpu_model
         key_file = _optional_path(mapping.get("KeyFile"))
         temp_root = Path(str(mapping.get("DecryptedTempRoot", cls.decrypted_temp_root))).expanduser()
         return cls(
