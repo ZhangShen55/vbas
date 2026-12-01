@@ -42,7 +42,7 @@ vbas/
 ├── api/                    # HTTP 路由
 ├── services/               # 推理、准入和注册心跳
 ├── schemas/                # 请求与响应模型
-├── model/                  # 按显卡型号存放 TensorRT Engine 与私有清单
+├── model/                  # 共享 TensorRT Engine 与私有清单
 ├── models/                 # 历史源权重，仅离线构建/对照及回退使用
 ├── scripts/                # 构建和模型保护工具
 └── openspec/
@@ -54,7 +54,7 @@ vbas/
 
 ## TensorRT 模型文件
 
-每个显卡型号目录存放四个 TensorRT FP16 Engine（`person_count.engine`、`face_count.engine`、`student.engine`、`teacher_behavior.engine`）及其 `manifest.json`。当前资产位于 `model/3090/`。静态校验运行 `python scripts/verify_tensorrt_models.py --root model/3090`。真实 GPU 校验和启动命令见 RUNNING.md。
+默认从 `model/` 加载四个共享的 TensorRT FP16 Engine（`person_count.engine`、`face_count.engine`、`student.engine`、`teacher_behavior.engine`）及其 `manifest.json`。该 `AMPERE_PLUS` 包已在 RTX 3090 和 RTX 4090 上验证。静态校验运行 `python scripts/verify_tensorrt_models.py`，真实 GPU 校验和启动命令见 RUNNING.md。
 
 Engine及私有manifest不提交Git。源PT/ONNX留存私有构建和回退区。正式服务不使用PT模型，也不自动降级CPU；torch/torchvision仍为Ultralytics调用层依赖。固定输入为前三模型1088×1920、教师384×640，FP16 I/O、batch1；输入几何与业务兼容性以本轮实际验证记录为准，不宣称任意环境通用。
 
@@ -76,8 +76,7 @@ Engine及私有manifest不提交Git。源PT/ONNX留存私有构建和回退区�
 |------|------|
 | `IMAGE_ROOT` | 同步任务或行为接口中**相对路径图片**的根目录 |
 | `GPU_ID` | CUDA GPU编号或UUID；推荐UUID，CPU配置明确启动失败 |
-| `EngineGPUModel` | `"3090"`、`"4070"` 或 `"4090"`，选择 `model/<型号>/`，并须匹配实例实际使用的 GPU |
-| `EngineRoot` | 型号目录的父目录，留空使用项目 `model/`。旧配置省略 `EngineGPUModel` 时，显式设置的 `EngineRoot` 仍指向完整模型包目录，两项皆缺省时加载 `model/3090/` |
+| `EngineRoot` | 完整模型包目录，留空使用项目 `model/` |
 | `INSTANCE_COUNT` / `WORKERS_PER_INSTANCE` | 与 `start.sh` 配合：多实例时启动 Nginx + 多个 Uvicorn（后端端口从 8981 递增） |
 | `Person_Thresd` | 人数模型各类别置信度阈值（Head、Top_Head、Hat 等） |
 | `Face_Thresd` | 人脸检测阈值 |

@@ -12,16 +12,16 @@
 
 在指定服务器使用已核验的用户环境 `/home/zhangs/.conda/envs/vbas-trt`，不要在jy-tias/vbas基线环境升级依赖。完整依赖以私有发布清单和验证记录为准，单独 `pip install -r requirements.txt` 不足以建立已验证的TensorRT环境。
 
-所选显卡的 `model/<型号>/` 必须有 `person_count.engine`、`face_count.engine`、`student.engine`、`teacher_behavior.engine` 和同套 `manifest.json`，均来自可信私有发布包。源 PT 用于离线构建、对照和旧版本恢复。
+项目 `model/` 存放共享 `AMPERE_PLUS` 包，包括 `person_count.engine`、`face_count.engine`、`student.engine`、`teacher_behavior.engine` 和同套 `manifest.json`，均来自可信私有发布包。支持已验证的 RTX 3090 和 RTX 4090。源 PT 用于离线构建、对照和旧版本恢复。
 
 先执行静态校验，显式GPU检查另开：
 
 ```bash
-/home/zhangs/.conda/envs/vbas-trt/bin/python scripts/verify_tensorrt_models.py --root model/3090
-/home/zhangs/.conda/envs/vbas-trt/bin/python scripts/verify_tensorrt_models.py --root model/3090 --gpu --device GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49
+/home/zhangs/.conda/envs/vbas-trt/bin/python scripts/verify_tensorrt_models.py
+/home/zhangs/.conda/envs/vbas-trt/bin/python scripts/verify_tensorrt_models.py --gpu --device GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49
 ```
 
-复制配置示例到一个新的私有文件，修改 `IMAGE_ROOT` 等本机值。保持 `InferenceBackend="tensorrt"`、`InferenceHalf=true`，将 `EngineGPUModel` 配成 `"3090"`、`"4070"` 或 `"4090"`，并通过 `GPU_ID` 或 `CUDA_VISIBLE_DEVICES` 绑定对应显卡。`EngineRoot` 留空时从项目 `model/<型号>/` 加载。独立测试设置 `[VBAS].VisionOrchestratorBaseUrl=""` 关闭外部注册，旧接口测试可在该私有配置中打开 `VbasExposeLegacySyncTasks`。
+复制配置示例到一个新的私有文件，修改 `IMAGE_ROOT` 等本机值。保持 `InferenceBackend="tensorrt"`、`InferenceHalf=true`，使用 `GPU_ID` 指定 GPU UUID 或序号。如已通过 `CUDA_VISIBLE_DEVICES` 绑定一张卡，`GPU_ID` 可设为 `"0"`。`EngineRoot` 留空时从项目 `model/` 加载共享包，也可以显式指定完整模型包目录。独立测试设置 `[VBAS].VisionOrchestratorBaseUrl=""` 关闭外部注册，旧接口测试可在该私有配置中打开 `VbasExposeLegacySyncTasks`。
 
 ```bash
 CONFIG_PATH=/绝对路径/私有测试配置.toml CUDA_VISIBLE_DEVICES=GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49 /home/zhangs/.conda/envs/vbas-trt/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18981
@@ -36,10 +36,10 @@ CONFIG_PATH=/绝对路径/私有测试配置.toml CUDA_VISIBLE_DEVICES=GPU-8c6b7
 可选加密模式使用四件Engine，离线执行（输出目录和密钥为新的私有路径）：
 
 ```bash
-/home/zhangs/.conda/envs/vbas-trt/bin/python scripts/protect_vbas_models.py --source-dir model/3090 --target-dir /私有路径/engines-encrypted/3090 --key-file /私有路径/keys/model-key --generate-key
+/home/zhangs/.conda/envs/vbas-trt/bin/python scripts/protect_vbas_models.py --source-dir model --target-dir /私有路径/engines-encrypted --key-file /私有路径/keys/model-key --generate-key
 ```
 
-配置 `ModelProtection.Enabled=true`、`EncryptedModelRoot="/私有路径/engines-encrypted"`、受控持久密钥的绝对路径 `KeyFile`、本任务独立的 `/dev/shm` 路径 `DecryptedTempRoot` 以及 `CleanupAfterLoad=true`。启用 `EngineGPUModel` 时，服务从密文根目录的同名型号子目录读密文。`model/3090/` 保留同一发布的 `manifest.json`，解密内容按该清单的明文 SHA 校验。密钥权限 600、父目录权限 700，密文和清单通过私有渠道分发。
+配置 `ModelProtection.Enabled=true`、`EncryptedModelRoot="/私有路径/engines-encrypted"`、受控持久密钥的绝对路径 `KeyFile`、本任务独立的 `/dev/shm` 路径 `DecryptedTempRoot` 以及 `CleanupAfterLoad=true`。密文直接放在 `EncryptedModelRoot` 中。`model/` 保留同一发布的 `manifest.json`，解密内容按该清单的明文 SHA 校验。密钥权限 600、父目录权限 700，密文和清单通过私有渠道分发。
 
 本轮双worker验证使用持久KeyFile（位于/dev/shm之外），每个worker有独立0700临时子目录，成功加载后仅清理自己的明文；失败即使CleanupAfterLoad=false也清理。持久密钥不能删除，否则重启无法解密。不要把多worker指向同一个读取后即删除的/dev/shm密钥副本；旧secure entrypoint的单次副本引导不在本轮修改/验证范围，后续部署必须重新评审。
 

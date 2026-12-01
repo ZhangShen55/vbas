@@ -36,7 +36,6 @@ def main():
     gpu = 'GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49'
     os.environ['CUDA_VISIBLE_DEVICES'] = gpu
     config = (root/'config.toml').read_text()
-    config = re.sub(r'^EngineGPUModel\s*=.*\n', '', config, flags=re.M)
     config = re.sub(r'^GPU_ID\s*=.*$', f'GPU_ID = "{gpu}"\nInferenceHalf = true', config, flags=re.M)
     config = 'InferenceBackend = '+json.dumps(args.backend)+'\nEngineRoot = '+json.dumps(args.engine_root)+'\n'+config
     config_path = args.output/'config.toml'

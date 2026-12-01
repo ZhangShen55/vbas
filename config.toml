@@ -4,7 +4,6 @@ SAVE_RESULT_IMAGE = 0
 INSTANCE_COUNT = 1
 WORKERS_PER_INSTANCE = 1
 GPU_ID = "cpu"
-EngineGPUModel = "3090"
 
 [VBAS]
 # VBAS 实例身份和对外访问地址。

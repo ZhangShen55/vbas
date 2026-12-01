@@ -47,6 +47,16 @@ class ArtifactTests(unittest.TestCase):
         self.bundle()
         self.assertEqual(set(self.api().validate_bundle(self.root)['models']), set(self.api().MODEL_SPECS))
 
+    def test_optional_hardware_compatibility_level(self):
+        bundle = self.bundle()
+        bundle['hardware_compatibility_level'] = 'AMPERE_PLUS'
+        self.save(bundle)
+        self.assertEqual(self.api().validate_bundle(self.root)['hardware_compatibility_level'], 'AMPERE_PLUS')
+        bundle['hardware_compatibility_level'] = 'unknown'
+        self.save(bundle)
+        with self.assertRaisesRegex(ValueError, 'hardware_compatibility_level'):
+            self.api().validate_bundle(self.root)
+
     def test_missing_engine_and_model_fail(self):
         m = self.bundle()
         (self.root / 'face_count.engine').unlink()

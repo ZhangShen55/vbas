@@ -11,7 +11,7 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--engine-root', type=Path, help='完整模型包目录，默认项目 model/3090')
+    parser.add_argument('--engine-root', type=Path, help='完整模型包目录，默认项目 model/')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
@@ -41,7 +41,6 @@ def main():
                 path.write_bytes(data)
             with tempfile.TemporaryDirectory(prefix='vbas-engine-check-', dir='/dev/shm') as folder:
                 text = (root/'config.toml').read_text()
-                text = re.sub(r'^EngineGPUModel\s*=.*\n', '', text, flags=re.M)
                 gpu = 'GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49'
                 text = re.sub(r'^GPU_ID\s*=.*$', f'GPU_ID = "{gpu}"\nInferenceHalf = true', text, flags=re.M)
                 text = 'InferenceBackend = "tensorrt"\nEngineRoot = '+json.dumps(str(engine_root))+'\n'+text

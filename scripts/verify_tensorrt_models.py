@@ -10,7 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from core.engine_artifacts import MODEL_SPECS, validate_bundle
-from core.inference_runtime import resolve_engine_root
+from core.inference_runtime import resolve_engine_root, validate_engine, validate_runtime_environment
 
 
 def verify_gpu_bundle(root, device_uuid):
@@ -27,14 +27,13 @@ def verify_gpu_bundle(root, device_uuid):
     from ultralytics import YOLO
     if not torch.cuda.is_available():
         raise ValueError('CUDA unavailable; no CPU fallback')
+    device = torch.device('cuda:0')
     actual = {'os': platform.system(), 'machine': platform.machine(),
               'tensorrt': trt.__version__, 'torch': torch.__version__,
               'ultralytics': ultralytics.__version__, 'cuda': torch.version.cuda,
-              'gpu_name': torch.cuda.get_device_name(0),
-              'compute_capability': list(torch.cuda.get_device_capability(0))}
-    for field, value in actual.items():
-        if manifest['environment'][field] != value:
-            raise ValueError(f'Incompatible {field}: expected {manifest["environment"][field]!r}, actual {value!r}')
+              'gpu_name': torch.cuda.get_device_name(device),
+              'compute_capability': list(torch.cuda.get_device_capability(device))}
+    level = validate_runtime_environment(root, manifest, actual)
     diagnostics = {}
     logger = trt.Logger(trt.Logger.ERROR)
     for name, spec in MODEL_SPECS.items():
@@ -47,28 +46,20 @@ def verify_gpu_bundle(root, device_uuid):
             engine = runtime.deserialize_cuda_engine(plan)
             if engine is None:
                 raise ValueError(f'{name}: Engine deserialization failed')
-            tensors = []
-            for i in range(engine.num_io_tensors):
-                tensor_name = engine.get_tensor_name(i)
-                if engine.get_tensor_dtype(tensor_name) != trt.float16:
-                    raise ValueError(f'{name}: actual I/O must be HALF')
-                tensors.append({'name': tensor_name, 'dtype': 'float16',
-                                'shape': list(engine.get_tensor_shape(tensor_name)),
-                                'mode': 'INPUT' if engine.get_tensor_mode(tensor_name) == trt.TensorIOMode.INPUT else 'OUTPUT'})
-            if tensors != manifest['models'][name]['io_tensors']:
-                raise ValueError(f'{name}: actual I/O differs from manifest')
+            tensors = validate_engine(name, engine, manifest['models'][name], level, trt)
             del engine
         model = YOLO(str(path), task='detect')
         height, width = spec['shape'][2:]
         model.predict(np.zeros((height, width, 3), dtype=np.uint8), imgsz=(height, width),
-                      half=True, device=0, verbose=False)
+                      half=True, device=device, verbose=False)
         backend = model.predictor.model
         if not backend.engine or not backend.fp16:
             raise ValueError(f'{name}: warmup did not use TensorRT FP16')
         diagnostics[name] = {'backend': 'tensorrt', 'fp16': True, 'io_tensors': tensors, 'warmup': 'passed'}
         del backend, model, plan
         gc.collect()
-    return {'actual_environment': actual, 'device_uuid': device_uuid, 'models': diagnostics}
+    return {'actual_environment': actual, 'device_uuid': device_uuid,
+            'hardware_compatibility_level': level, 'models': diagnostics}
 
 
 def main():

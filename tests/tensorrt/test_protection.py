@@ -5,10 +5,8 @@ from core.model_protection import ModelPathResolver, ModelProtectionConfig, gene
 from scripts.protect_vbas_models import protect_models
 
 class ProtectionTests(unittest.TestCase):
-    def test_encrypted_root_follows_explicit_gpu_model(self):
+    def test_encrypted_root_is_used_directly(self):
         mapping = {'Enabled': True, 'EncryptedModelRoot': '/private/encrypted'}
-        self.assertEqual(ModelProtectionConfig.from_mapping(mapping, gpu_model='4090').encrypted_model_root,
-                         Path('/private/encrypted/4090'))
         self.assertEqual(ModelProtectionConfig.from_mapping(mapping).encrypted_model_root,
                          Path('/private/encrypted'))
 

@@ -59,6 +59,8 @@ def validate_bundle(root, prepared_paths=None):
         raise ValueError(f'{root}: missing or invalid manifest.json') from exc
     if not isinstance(manifest, dict) or manifest.get('schema_version') != 1 or not manifest.get('release_id'):
         raise ValueError('Unsupported manifest schema_version or missing release_id')
+    if manifest.get('hardware_compatibility_level', 'NONE') not in ('NONE', 'AMPERE_PLUS'):
+        raise ValueError(f'{root}: unsupported hardware_compatibility_level')
     env = manifest.get('environment', {})
     if not isinstance(env, dict) or any(not env.get(k) for k in ENVIRONMENT_FIELDS):
         raise ValueError('Missing build environment information')
