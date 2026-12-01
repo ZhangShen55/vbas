@@ -42,3 +42,6 @@ docker/secrets/
 
 /tests/teacher_behavior_*/
 /tests/fixtures/ai_qualitu_lesson_local_path.json
+
+# 由调度平台构建并暂存的 registry wheel。
+/wheel/*.whl
