@@ -1,44 +1,28 @@
-# VBAS Docker 部署说明
+# VBas Docker 部署
 
-`docker/` 存放 VBAS 推理服务的 Docker 构建、compose 和配置示例。当前分三类部署路径：
+所有命令从 `vbas/` 项目根目录执行，构建上下文为 `.`。镜像内应用入口统一为 `app.main:app`，配置为 `/workspace/config.toml`，模型为 `/workspace/models` 或 `/workspace/models-encrypted`。
 
-| 路径 | 文件 | 用途 |
-| --- | --- | --- |
-| 开发/联调 | `Dockerfile`、`docker-compose.yml` | 可挂载明文模型，便于本地排查 |
-| 普通 GPU | `Dockerfile`、`docker-compose.gpu.yml` | Cython 保护镜像，可用于可信内网测试 |
-| 生产 secure GPU | `Dockerfile.runtime`、`docker-compose.gpu.secure.yml` | 最小运行镜像、加密模型、密钥启动引导 |
-
-旧根目录 Dockerfile 已删除，所有新部署统一使用 `docker/` 下的构建入口。
-
-## 开发镜像
-
-构建默认镜像：
+## 普通镜像
 
 ```bash
 docker build -f docker/Dockerfile -t vbas:6.0 .
-```
-
-启动单实例：
-
-```bash
-docker run -d \
-  --name vbas-8981 \
-  -p 8981:8881 \
-  -e CONFIG_PATH=/workspace/vbas/config.toml \
-  -v "$PWD/config.toml:/workspace/vbas/config.toml:ro" \
-  -v "$PWD/models:/workspace/vbas/models:ro" \
+docker run --rm --name vbas-8981 \
+  -p 8981:8981 \
+  -e CONFIG_PATH=/workspace/config.toml \
+  -e UVICORN_WORKERS=1 \
+  -v "$PWD/config.toml:/workspace/config.toml:ro" \
+  -v "$PWD/models:/workspace/models:ro" \
   vbas:6.0
 ```
 
-本地 compose：
+容器使用 `docker/start.sh` 直接启动单个 Uvicorn 进程，默认监听 `8981`。
+扩容由平台增加容器实例完成，容器内不启动负载均衡或多实例。
 
-```bash
-docker compose -f docker/docker-compose.yml up --build
-```
+原 `docker/Dockerfile.cuda113` 已退役：它固定使用 Python 3.8，但当前算子注册客户端要求
+Python 3.10 及以上，无法构建出可注册的受支持镜像。历史定义仍可从 Git 历史恢复；
+当前受支持的构建入口仅为 `docker/Dockerfile` 和 `docker/Dockerfile.runtime`。
 
-## 普通 Cython 保护镜像
-
-该镜像会编译 VBAS 自研模块，但仍是开发兼容镜像，不等同于生产最小 runtime 镜像。
+## 源码保护镜像
 
 ```bash
 docker build -f docker/Dockerfile \
@@ -46,185 +30,66 @@ docker build -f docker/Dockerfile \
   -t vbas:6.0-protected .
 ```
 
-GPU compose：
+## Secure Runtime
 
-```bash
-docker compose -f docker/docker-compose.gpu.yml config
-docker compose -f docker/docker-compose.gpu.yml up --build
-```
-
-GPU 宿主机前置条件：
-
-- NVIDIA 驱动可用。
-- Docker 可用。
-- 已安装 NVIDIA Container Toolkit。
-
-## 生产 secure runtime 镜像
-
-secure runtime 镜像使用多阶段构建，最终镜像只保留运行入口、必要 `__init__.py`、Cython `.so` 编译产物和 secure entrypoint，不整包复制 `vbas` 项目。
-
-构建：
-
-```bash
-docker build -f docker/Dockerfile.runtime -t vbas:6.0-secure .
-```
-
-镜像内容检查：
-
-```bash
-python scripts/check_vbas_runtime_image.py --image vbas:6.0-secure
-```
-
-检查会拒绝明文模型、密钥、Docker/文档/测试目录、非运行文件和核心明文源码。该检查可在 Mac 上执行，不依赖 NVIDIA GPU。
-
-## 加密模型准备
-
-生成密钥并加密模型：
+1. 生成密钥和加密模型：
 
 ```bash
 mkdir -p docker/secrets
-python scripts/protect_vbas_models.py \
+python scripts/protect_tias_models.py \
   --source-dir models \
   --target-dir models-encrypted \
-  --key-file docker/secrets/vbas_model_key \
+  --key-file docker/secrets/tias_model_key \
   --generate-key
-chmod 0400 docker/secrets/vbas_model_key
+chmod 0400 docker/secrets/tias_model_key
 ```
 
-生产 secure compose 不挂载整个 `models` 明文目录，只挂载：
-
-- `models-encrypted` 到 `/workspace/vbas/models-encrypted:ro`
-- `docker/secrets/vbas_model_key` 到 `/run/bootstrap-secrets/vbas_model_key:ro`
-
-secure entrypoint 启动时会把 `/run/bootstrap-secrets/vbas_model_key` 复制到 `/dev/shm/vbas_model_key`，应用读取后删除 `/dev/shm` 副本。
-
-secure 配置示例：
-
-```toml
-[ModelProtection]
-Enabled = true
-EncryptedModelRoot = "/workspace/vbas/models-encrypted"
-DecryptedTempRoot = "/dev/shm/vbas-models"
-KeyFile = "/dev/shm/vbas_model_key"
-CleanupAfterLoad = true
-```
-
-## Docker 网络
-
-同一宿主机上使用容器名互相访问时，VBAS、vision_orchestrator API、vision_orchestrator Worker 和 Redis 必须加入同一 Docker 网络：
+2. 构建并检查最小运行镜像：
 
 ```bash
-docker network create vision-orchestrator-net || true
-docker network connect vision-orchestrator-net vision-orchestrator-redis || true
-docker network connect vision-orchestrator-net vision-orchestrator-api || true
+docker build -f docker/Dockerfile.runtime -t vbas:6.0-secure .
+python scripts/check_tias_runtime_image.py --image vbas:6.0-secure
 ```
 
-如果 vision_orchestrator Worker 是独立容器，也需要加入该网络。`docker-compose.gpu.secure.yml` 使用外部网络 `vision-orchestrator-net`，不会自动创建网络。
+### x86 交付门禁
 
-跨服务器部署时不使用 Docker 网络互通。此时 `[VBAS].VisionOrchestratorBaseUrl` 和 `[VBAS].BaseUrl` 必须配置为对端服务器可访问的真实地址，并放通对应端口。
+当前 arm64 开发机上的 CUDA 基础镜像为 `linux/amd64`，且本次构建受到镜像仓库网络超时影响，未得到完整镜像验证结论。
+Task 13 必须在 x86 GPU 服务器上构建所有受支持的 VBas 镜像，并对 secure runtime 运行 `scripts/check_tias_runtime_image.py`，作为交付硬门禁。
 
-## 生产 secure GPU compose
+3. 运行时挂载：
 
-启动前确认：
+- `config.toml` → `/workspace/config.toml:ro`
+- `models-encrypted/` → `/workspace/models-encrypted:ro`
+- `models/cmu_panoptic_coco.yaml` → `/workspace/model-assets/cmu_panoptic_coco.yaml:ro`
+- `docker/secrets/tias_model_key` → `/run/bootstrap-secrets/tias_model_key:ro`
 
-- `vision-orchestrator-net` 已存在。
-- `vision-orchestrator-api`、Redis、vision_orchestrator Worker 已在同一网络。
-- `docker/secrets/vbas_model_key` 存在且非空。
-- `models-encrypted/*.enc` 已生成。
+secure entrypoint 会将密钥复制到 `/dev/shm/tias_model_key`，应用读取后删除运行期副本。宿主机密钥是容器重建/重启的必要恢复材料，不得在部署后随意删除。
 
-静态检查：
+## Compose
+
+```bash
+docker compose -f docker/docker-compose.yml config
+docker compose -f docker/docker-compose.yml up --build
+```
+
+GPU 与 secure 变体：
+
+- `docker/docker-compose.gpu.yml`
+- `docker/docker-compose.gpu.128.yml`
+- `docker/docker-compose.gpu.secure.yml`
+
+这些 Compose 文件保留现有 `tias-*` 实例名、`[TIAS]` 配置和 `TIAS_*` 环境变量，因为它们是已有注册/部署兼容标识，不属于本次目录结构整改。
+
+secure Compose 只启动一个 `tias-gpu-8981` 服务并映射 `8981`。它不覆盖镜像默认
+`ENTRYPOINT`/`CMD`，因此启动时会先执行密钥引导，再通过 `vbas-start` 以
+`GPU_PROCESS_NAME=vbas`、`UVICORN_WORKERS=1` 启动单个 Uvicorn 进程。扩容应由平台增加
+独立容器实例，不在单个 Compose 定义内复用 GPU 进程或增加端口。
 
 ```bash
 docker compose -f docker/docker-compose.gpu.secure.yml config
+docker compose -f docker/docker-compose.gpu.secure.yml up --build
 ```
 
-启动：
+## 网络边界
 
-```bash
-docker compose -f docker/docker-compose.gpu.secure.yml up -d --build
-```
-
-查看日志：
-
-```bash
-docker logs -f vbas-gpu-8981
-docker logs -f vbas-gpu-8982
-```
-
-关键日志：
-
-```text
-运行期模型密钥副本已生成
-运行期模型密钥副本已清理
-VBAS 启动 instance_id=<实例ID> base_url=<地址> max_concurrent_batches=<并发> max_queue_size=<队列>
-```
-
-## restart 语义
-
-为了支持 `docker restart`、容器重建、宿主机重启和故障恢复，宿主机源密钥文件必须保留在受控路径，例如 `docker/secrets/vbas_model_key`。
-
-只要源密钥文件仍存在且挂载关系未变，`docker restart vbas-gpu-8981` 会重新执行 entrypoint，重新复制 `/dev/shm/vbas_model_key` 并允许服务解密模型启动。
-
-如果部署后删除宿主机源密钥文件，当前运行中的进程可能暂时继续工作，但后续 `docker restart`、容器重建或宿主机重启会因为无法读取 `/run/bootstrap-secrets/vbas_model_key` 而启动失败。生产不得把“部署后删除源密钥”作为稳定保护方案。
-
-## 安全边界
-
-本阶段不接 KMS/Vault/HSM。当前方案降低的是镜像、明文模型目录和长期密钥文件暴露面，但不承诺防止以下权限读取数据：
-
-- 宿主机 root。
-- Docker socket 持有者。
-- 容器 root 或具备调试能力的高权限用户。
-- 能读取进程内存、挂载源或运行时临时文件的人员。
-
-生产环境仍需要结合私有镜像仓库、宿主机权限控制、只读挂载、最小权限账号、审计和网络隔离。
-
-## 常见问题
-
-### VBAS 容器解析不到 vision-orchestrator-api
-
-检查 VBAS 和 vision_orchestrator API 是否在同一网络：
-
-```bash
-docker network inspect vision-orchestrator-net
-```
-
-必要时执行：
-
-```bash
-docker network connect vision-orchestrator-net vision-orchestrator-api
-```
-
-### secure 容器启动后提示密钥源文件不存在
-
-检查宿主机文件：
-
-```bash
-ls -l docker/secrets/vbas_model_key
-```
-
-检查 compose 挂载路径是否是：
-
-```text
-./secrets/vbas_model_key:/run/bootstrap-secrets/vbas_model_key:ro
-```
-
-### 模型加载失败
-
-检查顺序：
-
-1. `models-encrypted/` 下是否存在全部 `*.pt.enc`。
-2. 密钥是否和加密模型匹配。
-3. `/dev/shm` 是否足够，默认 secure compose 配置为 `2g`。
-4. GPU 环境中 `GPU_ID` 是否为可用设备编号，例如 `"0"`。
-
-### 128 GPU 服务器验证清单
-
-用户在 128 服务器验证时建议按以下顺序执行：
-
-1. `docker network create vision-orchestrator-net || true`
-2. 启动 Redis、vision_orchestrator API、vision_orchestrator Worker 并加入 `vision-orchestrator-net`。
-3. `docker compose -f docker/docker-compose.gpu.secure.yml up -d --build`
-4. 查看 VBAS 日志确认加密模型加载和注册心跳正常。
-5. 调用 `/AE/Health`、`/AE/WorkerStatus` 和推理接口。
-6. 源密钥文件保留时执行 `docker restart vbas-gpu-8981`，确认可恢复。
-7. 仅在验证环境模拟删除源密钥后 restart 失败，确认失败原因符合文档说明；生产不要执行该步骤。
+VBas 可单独启动并直接推理。如需注册/心跳，`[TIAS].AiQualityBaseUrl` 需指向外部 `jy-vision-orchestrator-server` 的兼容入口，并保证两个容器网络可达。

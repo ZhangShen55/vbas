@@ -20,12 +20,9 @@ env/
 .vscode/
 .idea/
 
-# 测试文件和文档
+# 大型测试资产
 tests_data/
-test_*.py
 *.jpg
-tests/
-tests2/
 
 # 老师面部方向离线测试资产
 tests2/images/*
@@ -37,31 +34,11 @@ tests2/vendor/*
 tests2/head_pose_outputs/*
 !tests2/head_pose_outputs/.gitkeep
 
-docs/
 tmp/
 mnt/
+logs/
 models-encrypted/
 docker/secrets/
 
-# Service assets (moved to repository root)
-# app 目录特有忽略（通用 Python 规则见根目录 .gitignore）
-
-*.egg-info/
-*.pt
-*.json
-*.log
-
-# 测试文件和文档
-*.pdf
-*.doc
-*.docx
-*.ppt
-*.pptx
-*.xls
-*.xlsx
-
-# TensorRT runtime assets (private release bundle)
-/model/*
-!/model/README.md
-*.engine
-*.engine.enc
+/tests/teacher_behavior_*/
+/tests/fixtures/ai_qualitu_lesson_local_path.json

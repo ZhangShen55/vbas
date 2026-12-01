@@ -1,36 +1,36 @@
 services:
-  vbas-8981:
+  tias-8981:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    container_name: vbas-8981
-    command: python -m uvicorn main:app --host 0.0.0.0 --port 8981
+    container_name: tias-8981
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8981
     env_file:
       - ./env.example
     environment:
-      CONFIG_PATH: /workspace/vbas/config.toml
+      CONFIG_PATH: /workspace/config.toml
     ports:
       - "8981:8981"
     volumes:
-      - ./examples/vbas-8981.toml:/workspace/vbas/config.toml:ro
-      - ../models:/workspace/vbas/models:ro
-      - ../models-encrypted:/workspace/vbas/models-encrypted:ro
-      - ./secrets/vbas_model_key:/run/secrets/vbas_model_key:ro
+      - ./examples/tias-8981.toml:/workspace/config.toml:ro
+      - ../models:/workspace/models:ro
+      - ../models-encrypted:/workspace/models-encrypted:ro
+      - ./secrets/tias_model_key:/run/secrets/tias_model_key:ro
 
-  vbas-8982:
+  tias-8982:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    container_name: vbas-8982
-    command: python -m uvicorn main:app --host 0.0.0.0 --port 8982
+    container_name: tias-8982
+    command: python -m uvicorn app.main:app --host 0.0.0.0 --port 8982
     env_file:
       - ./env.example
     environment:
-      CONFIG_PATH: /workspace/vbas/config.toml
+      CONFIG_PATH: /workspace/config.toml
     ports:
       - "8982:8982"
     volumes:
-      - ./examples/vbas-8982.toml:/workspace/vbas/config.toml:ro
-      - ../models:/workspace/vbas/models:ro
-      - ../models-encrypted:/workspace/vbas/models-encrypted:ro
-      - ./secrets/vbas_model_key:/run/secrets/vbas_model_key:ro
+      - ./examples/tias-8982.toml:/workspace/config.toml:ro
+      - ../models:/workspace/models:ro
+      - ../models-encrypted:/workspace/models-encrypted:ro
+      - ./secrets/tias_model_key:/run/secrets/tias_model_key:ro
