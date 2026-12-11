@@ -24,7 +24,9 @@ env/
 tests_data/
 test_*.py
 *.jpg
-tests/
+/tests/*
+!/tests/teacher_depth/
+!/tests/teacher_depth/test_*.py
 tests2/
 
 # 老师面部方向离线测试资产

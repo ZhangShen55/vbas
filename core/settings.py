@@ -1,14 +1,19 @@
 # core/settings.py
-import os
 from pydantic import Field
 from pydantic_settings import BaseSettings
 from typing import Any, Dict, Union, Literal
 from .config_loader import load_config
-from .inference_runtime import configure_device, load_models, resolve_engine_root, validate_runtime_options
+from .inference_runtime import (
+    configure_detection_device, load_models, resolve_engine_root, validate_detection_uuid, validate_runtime_options,
+)
 from .model_protection import ModelPathResolver, ModelProtectionConfig
+from .process_name import name_gpu_process
+from .teacher_depth_config import config_path
 
-CONFIG_PATH = os.getenv("CONFIG_PATH",os.path.abspath(os.path.join(os.path.dirname(__file__), "../config.toml")))
+CONFIG_PATH = str(config_path())
 _cfg = load_config(CONFIG_PATH)
+# 每个实例等待基础检测的批次上限，实际运行中的批次单独计数。
+DEFAULT_MAX_QUEUE_SIZE = 128
 
 class Settings(BaseSettings):
     IMAGE_ROOT: str = "/mnt/ias-images"
@@ -18,7 +23,8 @@ class Settings(BaseSettings):
     InferenceBackend: Literal["pytorch", "tensorrt"] = "tensorrt"
     EngineRoot: str = ""
     Port: int = 8881
-    GPU_ID: Union[int, str]
+    GPU_ID: Union[int, str, None] = None
+    Device: str | None = None
     Person_Thresd: Dict[str, float]
     Face_Thresd: Dict[str, float]
     Student_Thresd: Dict[str, float]  # 新增学生行为阈值
@@ -44,7 +50,7 @@ class Settings(BaseSettings):
     BaseUrl: str = "http://127.0.0.1:8981"
     VisionOrchestratorBaseUrl: str = "http://127.0.0.1:9000"
     MaxConcurrentBatches: int = 1
-    MaxQueueSize: int = 0
+    MaxQueueSize: int = DEFAULT_MAX_QUEUE_SIZE
     HeartbeatIntervalSeconds: int = 5
     HeartbeatTimeoutSeconds: int = 15
     RegisterRetryIntervalSeconds: int = 5
@@ -70,7 +76,7 @@ _cfg = {
         _vbas_config.get("VisionOrchestratorBaseUrl", "http://127.0.0.1:9000")
     ),
     "MaxConcurrentBatches": int(_vbas_config.get("MaxConcurrentBatches", 1)),
-    "MaxQueueSize": int(_vbas_config.get("MaxQueueSize", 0)),
+    "MaxQueueSize": int(_vbas_config.get("MaxQueueSize", DEFAULT_MAX_QUEUE_SIZE)),
     "HeartbeatIntervalSeconds": int(_vbas_config.get("HeartbeatIntervalSeconds", 5)),
     "HeartbeatTimeoutSeconds": int(_vbas_config.get("HeartbeatTimeoutSeconds", 15)),
     "RegisterRetryIntervalSeconds": int(_vbas_config.get("RegisterRetryIntervalSeconds", 5)),
@@ -78,11 +84,14 @@ _cfg = {
 settings = Settings(**_cfg)
 
 validate_runtime_options(settings)
-configure_device(settings.GPU_ID)
-# GPU libraries are imported only after preserving the external visibility mapping.
+_expected_device_uuid = configure_detection_device(_cfg, settings.GPU_ID)
+name_gpu_process("vbas-api", settings.InstanceId)
+# 先确定外部单卡映射，再导入 GPU 依赖和加载模型。
 import torch
 if not torch.cuda.is_available():
     raise RuntimeError("TensorRT requires an available CUDA device")
+if _expected_device_uuid:
+    validate_detection_uuid(_expected_device_uuid, torch.cuda.get_device_properties(0).uuid)
 device = torch.device("cuda:0")
 use_half = settings.InferenceHalf
 

@@ -5,10 +5,14 @@ import collections
 import json
 import os
 from pathlib import Path
-import re
 import statistics
 import sys
 import time
+
+try:
+    from .config import private_config
+except ImportError:
+    from config import private_config
 
 
 def summarize(values):
@@ -35,11 +39,11 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     gpu = 'GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49'
     os.environ['CUDA_VISIBLE_DEVICES'] = gpu
-    config = (root/'config.toml').read_text()
-    config = re.sub(r'^GPU_ID\s*=.*$', f'GPU_ID = "{gpu}"\nInferenceHalf = true', config, flags=re.M)
-    config = 'InferenceBackend = '+json.dumps(args.backend)+'\nEngineRoot = '+json.dumps(args.engine_root)+'\n'+config
     config_path = args.output/'config.toml'
-    config_path.write_text(config)
+    # 在模型初始化前固定诊断进程的 GPU、精度和模型包。
+    private_config(root / 'config.toml', config_path,
+                   root=dict(Device=gpu, InferenceHalf=True, InferenceBackend=args.backend,
+                             EngineRoot=args.engine_root))
     os.environ['CONFIG_PATH'] = str(config_path)
     import cv2
     import numpy as np

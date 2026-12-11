@@ -22,6 +22,72 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(api.resolve_engine_root(''),Path(api.__file__).resolve().parents[1]/'model')
         self.assertEqual(api.resolve_engine_root('private/model'),Path(api.__file__).resolve().parents[1]/'private/model')
 
+    def test_root_device_uses_selected_mapping_without_cuda(self):
+        # 用独立环境字典验证选卡逻辑，无须初始化 CUDA。
+        api = self.api()
+        uuid = 'GPU-d36718da-51c5-2724-1720-9cf0df1978f7'
+        for configured, expected in [('cuda:0', '0'), ('cuda:2', '2'), (uuid, uuid)]:
+            env = {}
+            api.configure_detection_device({'Device': configured}, 'cpu', env)
+            self.assertEqual(env['CUDA_VISIBLE_DEVICES'], expected)
+        env = {'CUDA_VISIBLE_DEVICES': '2'}
+        api.configure_detection_device({'Device': 'cuda:0'}, 'cpu', env)
+        expected = api.configure_detection_device({'Device': uuid}, 'cpu', env)
+        api.validate_detection_uuid(expected, uuid.removeprefix('GPU-'))
+        with self.assertRaisesRegex(ValueError, 'Device.*conflicts'):
+            api.validate_detection_uuid(expected, '9ad09da5-f5a9-9dac-d480-8e0d748c4288')
+        self.assertEqual(env['CUDA_VISIBLE_DEVICES'], '2')
+        for configured, visible in [('cuda:1', '2'), ('cuda:0', '0,1'), ('cuda:0', 'cuda:0'),
+                                    ('cuda:0', ''), ('cuda:0', '-1'), ('cpu', '0'), ('', '0'),
+                                    (9, '0'), (uuid, 'GPU-9ad09da5-f5a9-9dac-d480-8e0d748c4288')]:
+            with self.subTest(configured=configured, visible=visible):
+                with self.assertRaisesRegex(ValueError, 'Device'):
+                    api.configure_detection_device({'Device': configured}, '0', {'CUDA_VISIBLE_DEVICES': visible})
+        env = {}
+        api.configure_detection_device({}, 2, env)
+        self.assertEqual(env['CUDA_VISIBLE_DEVICES'], '2')
+
+    def test_teacher_depth_configuration_and_environment(self):
+        from core.teacher_depth_config import DEFAULT_MANIFEST, PROJECT_ROOT, load_teacher_depth_config
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            config = Path(folder) / 'test.toml'
+            parent = {'CUDA_VISIBLE_DEVICES': '2'}
+            config.write_text('')
+            self.assertFalse(load_teacher_depth_config(config).enabled)
+            config.write_text('[TeacherDepth]\nEnabled=false\nManifest=2\nDevice=42\n')
+            self.assertIsNone(load_teacher_depth_config(config).error)
+            config.write_text('[TeacherDepth]\nEnabled=true\nDevice=""\n')
+            parsed = load_teacher_depth_config(config)
+            self.assertEqual(parsed.manifest, DEFAULT_MANIFEST)
+            self.assertEqual(parsed.child_environment(parent), parent)
+            uuid = 'GPU-d36718da-51c5-2724-1720-9cf0df1978f7'
+            config.write_text(f'[TeacherDepth]\nEnabled=true\nManifest="model/custom.json"\nDevice="{uuid}"\n')
+            parsed = load_teacher_depth_config(config)
+            self.assertEqual(parsed.manifest, PROJECT_ROOT / 'model/custom.json')
+            self.assertEqual(parsed.child_environment(parent), {'CUDA_VISIBLE_DEVICES': uuid})
+            self.assertEqual(parent, {'CUDA_VISIBLE_DEVICES': '2'})
+            config.write_text('[TeacherDepth]\nEnabled=true\nDevice="cuda:0"\n')
+            self.assertIsNotNone(load_teacher_depth_config(config).error)
+
+    def test_private_config_updates_only_requested_table(self):
+        from core.config_loader import load_config
+        from scripts.benchmark.config import private_config
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.toml'
+            destination = Path(folder) / 'private.toml'
+            source.write_text('Device="cuda:0"\n[TeacherDepth]\nDevice="inherited"\n[VBAS]\nPort=8881\n')
+            private_config(source, destination, root={'Device': 'cuda:1'}, VBAS={'Port': 8882})
+            config = load_config(str(destination))
+            self.assertEqual(config['Device'], 'cuda:1')
+            self.assertEqual(config['TeacherDepth']['Device'], 'inherited')
+            self.assertEqual(config['VBAS']['Port'], 8882)
+            private_config(source, destination, TeacherDepth={'Device': 'override'})
+            config = load_config(str(destination))
+            self.assertEqual(config['Device'], 'cuda:0')
+            self.assertEqual(config['TeacherDepth']['Device'], 'override')
+
     def test_ampere_plus_allows_verified_gpus_and_checks_software(self):
         api = self.api()
         built = {'gpu_name': 'NVIDIA GeForce RTX 4090', 'compute_capability': [8, 9], 'tensorrt': '10.13.3.9'}

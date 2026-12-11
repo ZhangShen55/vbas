@@ -5,7 +5,6 @@ import csv
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import signal
 import subprocess
@@ -13,6 +12,11 @@ import sys
 import threading
 import time
 import urllib.request
+
+try:
+    from .config import private_config
+except ImportError:
+    from config import private_config
 
 
 def main():
@@ -128,17 +132,14 @@ def main():
             with socket.socket() as test:
                 test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 test.bind(('127.0.0.1', port))
-            text = (root / 'config.toml').read_text()
-            text = 'InferenceBackend = '+json.dumps(args.backend)+'\nEngineRoot = '+json.dumps(args.engine_root)+'\n'+text
-            substitutions = {
-                'GPU_ID': f'"{gpu}"\nInferenceHalf = true',
-                'VbasExposeLegacySyncTasks': 'true', 'VisionOrchestratorBaseUrl': '""',
-                'InstanceId': f'"perf-{port}"', 'BaseUrl': f'"http://127.0.0.1:{port}"',
-                'MaxQueueSize': str(args.queue_size), 'MaxConcurrentBatches': str(args.max_batches)}
-            for key, value in substitutions.items():
-                text = re.sub(rf'^{key}\s*=.*$', f'{key} = {value}', text, flags=re.M)
             config = args.output / f'config-{port}.toml'
-            config.write_text(text)
+            # 每个实例独立配置监听地址和准入限额，以便复现不同容量档位。
+            private_config(root / 'config.toml', config,
+                           root=dict(Device=gpu, InferenceHalf=True, InferenceBackend=args.backend,
+                                     EngineRoot=args.engine_root),
+                           VBAS=dict(InstanceId=f'perf-{port}', BaseUrl=f'http://127.0.0.1:{port}',
+                                     VbasExposeLegacySyncTasks=True, VisionOrchestratorBaseUrl='',
+                                     MaxQueueSize=args.queue_size, MaxConcurrentBatches=args.max_batches))
             env = {**os.environ, 'CONFIG_PATH': str(config), 'CUDA_VISIBLE_DEVICES': gpu}
             # 显式移除继承值，默认容量组不得意外启用诊断。
             env.pop('VBAS_BENCHMARK_TRACE_FILE', None)

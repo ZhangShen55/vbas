@@ -1,6 +1,6 @@
 # schemas/student_behavior.py
-from pydantic import BaseModel, Field
-from typing import List, Optional
+from pydantic import BaseModel, Field, StrictBool, field_serializer
+from typing import List, Literal, Optional
 from .geometry import Point
 from .error_codes import AppErrCode
 
@@ -41,6 +41,12 @@ class TeacherBehaviorRequest(Stu_Tea_BehaviorRequest):
     batch_id: Optional[str] = None
     stream_type: Optional[str] = None
 
+
+class TeacherBehaviorEnhancedRequest(TeacherBehaviorRequest):
+    ReturnTeacherDepth: StrictBool = Field(
+        default=False, description="同时请求教师人体分割和光轴深度"
+    )
+
 class ObjectPosition(BaseModel):
     LeftTopX: int
     LeftTopY: int
@@ -69,3 +75,40 @@ class TeacherBehaviorImageResult(ImageResult):
 class TeacherBehaviorResponse(BaseModel):
     StatusObject: dict
     DataList: List[TeacherBehaviorImageResult]
+
+
+class TeacherMaskBox(Point):
+    Width: int = Field(gt=0)
+    Height: int = Field(gt=0)
+
+
+class TeacherEnhancementResult(BaseModel):
+    Status: Literal["ok", "no_box", "needs_review", "unavailable"]
+    Reason: str | None = None
+
+
+class TeacherSegmentationPayload(TeacherEnhancementResult):
+    MaskBox: TeacherMaskBox | None = None
+    MaskPngBase64: str | None = None
+
+
+class TeacherDepthPayload(TeacherEnhancementResult):
+    DepthZM: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    SamplePoint: Point | None = None
+    SamplePixelCount: int | None = Field(default=None, gt=0)
+    FocalSource: Literal["exif", "estimated", "calibrated"] | None = None
+    PipelineVersion: str | None = None
+
+
+class TeacherBehaviorEnhancedImageResult(TeacherBehaviorImageResult):
+    TeacherSegmentationResult: TeacherSegmentationPayload | None = None
+    TeacherDepthResult: TeacherDepthPayload | None = None
+
+    @field_serializer("TeacherSegmentationResult", "TeacherDepthResult", when_used="unless-none")
+    def serialize_enhancement(self, result):
+        # 旧字段省略空值，已返回的增强对象保留内部空值。
+        return result.model_dump(mode="json")
+
+
+class TeacherBehaviorEnhancedResponse(TeacherBehaviorResponse):
+    DataList: List[TeacherBehaviorEnhancedImageResult]

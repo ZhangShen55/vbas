@@ -215,7 +215,7 @@ ls -l docker/secrets/vbas_model_key
 1. `models-encrypted/` 下是否存在全部 `*.pt.enc`。
 2. 密钥是否和加密模型匹配。
 3. `/dev/shm` 是否足够，默认 secure compose 配置为 `2g`。
-4. GPU 环境中 `GPU_ID` 是否为可用设备编号，例如 `"0"`。
+4. 根级 `Device` 是否指向可用 GPU，例如 `"cuda:0"` 或固定 GPU UUID。容器已绑定单卡时使用 `"cuda:0"`。仅填写旧 `GPU_ID` 的配置仍受支持。
 
 ### 128 GPU 服务器验证清单
 

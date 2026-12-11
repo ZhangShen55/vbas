@@ -1,8 +1,10 @@
-"""TensorRT-only runtime; CUDA binding is established before GPU imports."""
+"""TensorRT 推理运行时，在加载 GPU 依赖前设置 CUDA 可见设备。"""
 import os
 from pathlib import Path
+import re
 from threading import RLock
 from .engine_artifacts import MODEL_SPECS, validate_bundle
+from .teacher_depth_config import GPU_UUID
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 VERIFIED_AMPERE_PLUS_GPUS = {
@@ -29,6 +31,46 @@ def configure_device(gpu_id, environ=None):
             raise ValueError('GPU_ID conflicts with CUDA_VISIBLE_DEVICES')
     else:
         environ['CUDA_VISIBLE_DEVICES'] = configured
+
+
+def configure_detection_device(config, legacy_gpu_id, environ=None):
+    """在加载 CUDA 前解析设备，必要时返回待核验的物理 GPU UUID。"""
+    if 'Device' not in config:
+        if legacy_gpu_id is None:
+            raise ValueError('Configure Device or legacy GPU_ID')
+        configure_device(legacy_gpu_id, environ)
+        return
+
+    environ = os.environ if environ is None else environ
+    configured = config['Device']
+    if not isinstance(configured, str) or not (
+        re.fullmatch(r'cuda:(?:0|[1-9]\d*)', configured) or GPU_UUID.fullmatch(configured)
+    ):
+        raise ValueError('Device must be cuda:N or a GPU UUID')
+
+    if 'CUDA_VISIBLE_DEVICES' not in environ:
+        environ['CUDA_VISIBLE_DEVICES'] = configured.removeprefix('cuda:')
+        if configured.startswith('cuda:'):
+            environ['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
+        return
+
+    visible = environ['CUDA_VISIBLE_DEVICES']
+    if not (re.fullmatch(r'(?:0|[1-9]\d*)', visible) or GPU_UUID.fullmatch(visible)):
+        raise ValueError('Device requires exactly one valid CUDA_VISIBLE_DEVICES entry')
+    if configured == 'cuda:0':
+        return
+    if configured.startswith('GPU-'):
+        if visible.isdecimal():
+            # CUDA 默认枚举顺序可能不同于 PCI 序号，加载模型前核验外部映射的实际设备。
+            return configured
+        if visible.lower() == configured.lower():
+            return
+    raise ValueError('Device conflicts with CUDA_VISIBLE_DEVICES')
+
+
+def validate_detection_uuid(expected, actual):
+    if str(actual).lower().removeprefix('gpu-') != expected.lower().removeprefix('gpu-'):
+        raise ValueError(f'Device {expected} conflicts with CUDA_VISIBLE_DEVICES (GPU-{actual})')
 
 
 def isolate_predictions(model, shape):

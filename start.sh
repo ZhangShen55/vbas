@@ -106,7 +106,8 @@ EOF
         local port=$1
         echo "[INFO] 启动uvicorn实例在端口 $port"
 
-        uvicorn main:app \
+        # 端口作为实例标签，便于在 NVIDIA 进程列表中对应父子进程。
+        VBAS_PROCESS_INSTANCE_LABEL="$port" uvicorn main:app \
                 --host 0.0.0.0 \
                 --port $port \
                 --loop uvloop \

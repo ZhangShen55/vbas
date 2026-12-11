@@ -21,7 +21,7 @@
 /home/zhangs/.conda/envs/vbas-trt/bin/python scripts/verify_tensorrt_models.py --gpu --device GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49
 ```
 
-复制配置示例到一个新的私有文件，修改 `IMAGE_ROOT` 等本机值。保持 `InferenceBackend="tensorrt"`、`InferenceHalf=true`，使用 `GPU_ID` 指定 GPU UUID 或序号。如已通过 `CUDA_VISIBLE_DEVICES` 绑定一张卡，`GPU_ID` 可设为 `"0"`。`EngineRoot` 留空时从项目 `model/` 加载共享包，也可以显式指定完整模型包目录。独立测试设置 `[VBAS].VisionOrchestratorBaseUrl=""` 关闭外部注册，旧接口测试可在该私有配置中打开 `VbasExposeLegacySyncTasks`。
+从 `config.toml.example` 复制完整配置到私有文件，修改 `IMAGE_ROOT` 等本机值。保持 `InferenceBackend="tensorrt"`、`InferenceHalf=true`。根级 `Device` 使用 `"cuda:0"`、其他 CUDA 序号或 GPU UUID。若已通过 `CUDA_VISIBLE_DEVICES` 绑定单卡，使用 `Device="cuda:0"`。仅填写旧 `GPU_ID` 的配置继续生效。`EngineRoot` 留空时从项目 `model/` 加载共享检测包。独立测试设置 `[VBAS].VisionOrchestratorBaseUrl=""`，旧接口测试可在私有配置中打开 `VbasExposeLegacySyncTasks`。
 
 ```bash
 CONFIG_PATH=/绝对路径/私有测试配置.toml CUDA_VISIBLE_DEVICES=GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49 /home/zhangs/.conda/envs/vbas-trt/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18981
@@ -51,7 +51,7 @@ VBAS 通过环境变量 `CONFIG_PATH` 读取配置。未设置时默认读取 `c
 
 | 配置 | 说明 |
 | --- | --- |
-| `GPU_ID` | CUDA GPU序号或UUID，推荐UUID；不支持CPU |
+| `Device` | 检测 GPU 的 `cuda:N` 或 UUID，优先于旧 `GPU_ID` |
 | `IMAGE_ROOT` | 相对路径图片读取根目录 |
 | `INSTANCE_COUNT` | `start.sh` 多实例数量 |
 | `WORKERS_PER_INSTANCE` | 每个 Uvicorn 实例 worker 数 |
@@ -60,10 +60,13 @@ VBAS 通过环境变量 `CONFIG_PATH` 读取配置。未设置时默认读取 `c
 | `[VBAS].VisionOrchestratorBaseUrl` | vision_orchestrator HTTP 注册服务地址 |
 | `[VBAS].VbasExposeLegacySyncTasks` | 是否暴露旧 `/AE/SyncTasks` 和 `/AE/SyncTasks2` |
 | `[VBAS].MaxConcurrentBatches` | 当前实例最大并发批次数 |
-| `[VBAS].MaxQueueSize` | 本地等待队列长度；`0` 表示不排队，满载直接拒绝 |
+| `[VBAS].MaxQueueSize` | 每个实例的基础检测等待批次上限，默认 `128`。`0` 表示满载时返回 HTTP `429`，正值队列满时返回 HTTP `503` |
 | `[VBAS].HeartbeatIntervalSeconds` | 向 vision_orchestrator 上报心跳间隔 |
 | `[VBAS].HeartbeatTimeoutSeconds` | vision_orchestrator 侧心跳租约超时时间 |
 | `[VBAS].RegisterRetryIntervalSeconds` | 注册失败后的重试间隔 |
+| `[TeacherDepth].Enabled` | 默认 `false`。同时启停人体分割与深度，关闭时不启动模型子进程 |
+| `[TeacherDepth].Manifest` | 可选，默认 `model/teacher-depth.manifest.json`，相对路径以项目根目录为准 |
+| `[TeacherDepth].Device` | 可选，缺省或留空继承检测卡。绑定独立增强卡时填 GPU UUID |
 
 单实例配置示例：
 
@@ -74,13 +77,48 @@ BaseUrl = "http://127.0.0.1:8981"
 VisionOrchestratorBaseUrl = "http://127.0.0.1:9000"
 VbasExposeLegacySyncTasks = false
 MaxConcurrentBatches = 1
-MaxQueueSize = 0
+MaxQueueSize = 128
 HeartbeatIntervalSeconds = 5
 HeartbeatTimeoutSeconds = 15
 RegisterRetryIntervalSeconds = 5
 Host = "0.0.0.0"
 Port = 8981
 ```
+
+## 教师检测 v1.0.1
+
+部署默认关闭增强。启用时准备一份已校验的本地发布包，安装 `requirements_teacher_depth.txt` 对应的 FoV 依赖，确保 RTX 4090 的 TensorRT、CUDA 和 Torch 与清单一致。发布包包含 PP-HumanSegV2-Mobile 的 FP16 engine、Depth Pro 2 S 首层注意力为 BF16 的 FP16 混合 engine，以及无可信 EXIF 时使用的本地 `focal/model.pt`。
+
+将两份 engine 和 FoV 权重分别放入 `model/teacher-depth/pilot-20261210-01/` 的 `segmentation/`、`depth/` 和 `focal/`。运行以下命令校验散列并生成默认增强清单。外置模型包可通过 `--output` 及对应角色路径生成清单，工件路径相对于清单目录。[工件目录](model/README.md)
+
+```bash
+python -m scripts.teacher_depth_manifest
+```
+
+在私有配置中设置 `[TeacherDepth].Enabled=true` 和 `WORKERS_PER_INSTANCE=1`，重启 VBAS。子进程在后台初始化，随后日志显示 `teacher depth ready` 和三个阶段的就绪信息。用 NVIDIA 的计算进程清单核对角色、PID 与 GPU。
+
+```bash
+nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_gpu_memory --format=csv
+```
+
+`POST /ImageDetect/teacher/v1.0.1` 接收相同的 `ImageList`。例如发送一张 Base64 编码的 JPEG，并同时请求人体分割与深度。
+
+```bash
+base64 -w0 /绝对路径/frame.jpg |
+  jq -Rs '{ImageList: [{ImageId: "frame-1", StoragePath: .}], ReturnTeacherDepth: true}' |
+  curl -sS -H 'Content-Type: application/json' --data-binary @- \
+    http://127.0.0.1:18981/ImageDetect/teacher/v1.0.1
+```
+
+读取 `DataList[]` 的 `TeacherSegmentationResult` 与 `TeacherDepthResult`。成功掩膜含原图坐标 `MaskBox` 和单通道 `MaskPngBase64`。成功深度含 `DepthZM`、采样点、焦距来源与流水线版本。两个对象的 `Status` 和 `Reason` 独立。例如关闭部署开关后，成功检测仍返回 HTTP 200，两个增强结果均为 `unavailable / enhancement_disabled`。省略开关或传 `false` 时省略两个对象。
+
+调用方回退时可关闭请求开关或继续调用 v1.0.0。运行方可关闭 `[TeacherDepth].Enabled`，或切回已验收的清单并重启。容量验收用独立测试端口和私有配置，可复现命令如下。对于外置包，补充 `--manifest /绝对路径/teacher-depth.manifest.json`。
+
+```bash
+python -m scripts.benchmark.teacher_depth --output /绝对路径/验收输出目录
+```
+
+单张 RTX 3090（GPU1）的 4 实例、8 并发排队实测覆盖 0、1、2、8、32、128 六档。[GPU1 队列容量复测报告](openspec/changes/2026-12-11-add-teacher-depth-api-v1-0-1/validation/gpu1-queue-sweep.md)
 
 ## 启动前依赖
 
@@ -237,7 +275,7 @@ docker run -d \
   vbas:6.0
 ```
 
-如果使用 GPU，需要按部署环境补充 Docker GPU 参数，例如 NVIDIA runtime 的 `--gpus all`，并把 `GPU_ID` 改为对应设备编号。
+GPU 容器需要 NVIDIA runtime 的设备授权，例如 `--gpus all`，并用根级 `Device` 选择 GPU。
 
 GPU compose 示例：
 
@@ -464,8 +502,8 @@ VBAS 启动 instance_id=<实例ID> base_url=<地址> max_concurrent_batches=<并
 检查顺序：
 
 1. `models/` 下模型文件是否存在。
-2. `GPU_ID` 是否与运行环境匹配。
-3. CPU 环境是否设置 `GPU_ID = "cpu"`。
+2. 根级 `Device` 或旧 `GPU_ID` 是否与运行环境匹配。
+3. TensorRT 服务进程是否可访问 GPU。
 4. CUDA 环境的 PyTorch、驱动和容器基础镜像是否匹配。
 
 ### 接口返回 busy
@@ -474,5 +512,5 @@ VBAS 启动 instance_id=<实例ID> base_url=<地址> max_concurrent_batches=<并
 
 1. 增加 VBAS 实例数量。
 2. 适当提高 `MaxConcurrentBatches`。
-3. 开启小队列，设置 `MaxQueueSize > 0`。
+3. 检查 `queued_batches` 和 `MaxQueueSize`，结合等待延迟调整队列上限。
 4. 降低 vision_orchestrator 的并发或批大小。

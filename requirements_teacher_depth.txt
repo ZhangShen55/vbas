@@ -1,0 +1,4 @@
+# 启用 TeacherDepth 前，将 FoV 依赖安装到与模型清单匹配的 CUDA/TensorRT 环境。
+# 离线部署时，在准备运行镜像阶段缓存所需的 wheel。
+timm==1.0.31
+depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2.git@aa389cbb0b74341664ed663a0966c859905cd6c0

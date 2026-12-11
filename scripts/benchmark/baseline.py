@@ -9,6 +9,11 @@ import sys
 import subprocess
 import time
 
+try:
+    from .config import private_config
+except ImportError:
+    from config import private_config
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -27,14 +32,12 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     gpu = 'GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49'
     os.environ['CUDA_VISIBLE_DEVICES'] = gpu
-    import re
-    config = (root / 'config.toml').read_text()
-    config = re.sub(r'^GPU_ID\s*=.*$', f'GPU_ID = "{gpu}"\nInferenceHalf = true', config, flags=re.M)
-    config = 'InferenceBackend = '+json.dumps(args.backend)+'\nEngineRoot = '+json.dumps(args.engine_root)+'\n'+config
-    config = config.replace('VbasExposeLegacySyncTasks = false', 'VbasExposeLegacySyncTasks = true')
-    config = re.sub(r'^VisionOrchestratorBaseUrl\s*=.*$', 'VisionOrchestratorBaseUrl = ""', config, flags=re.M)
     config_path = args.output / 'config.toml'
-    config_path.write_text(config)
+    # 基线进程单独选卡和加载模型包，关闭服务注册以隔离外部流量。
+    private_config(root / 'config.toml', config_path,
+                   root=dict(Device=gpu, InferenceHalf=True, InferenceBackend=args.backend,
+                             EngineRoot=args.engine_root),
+                   VBAS=dict(VbasExposeLegacySyncTasks=True, VisionOrchestratorBaseUrl=''))
     os.environ['CONFIG_PATH'] = str(config_path)
 
     import cv2

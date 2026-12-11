@@ -1,6 +1,7 @@
 # services/teacher_behavior_service.py
 import os
 import cv2
+import asyncio
 import base64
 import time
 import numpy as np
@@ -13,7 +14,9 @@ from schemas.stu_tea_behavior import (
     ObjectPosition
 )
 from core.settings import yolo_teacher_behavior_model, settings, use_half
+from core.teacher_depth_assets import JPEG_HEADER_LIMIT
 from schemas.geometry import Point
+from .teacher_depth_capture import TeacherFrameCapture
 import logging
 
 logger = logging.getLogger(__name__)
@@ -590,27 +593,36 @@ def process_teacher_behavior_model_detection(
     return behavior_results
 
 
-def load_behavior_image(image_item):
+def _load_behavior_image_with_header(image_item, with_header: bool):
     if image_item.StoragePath.startswith('data:') or len(image_item.StoragePath) > 1000:
         if image_item.StoragePath.startswith('data:'):
             base64_data = image_item.StoragePath.split(',')[1]
         else:
             base64_data = image_item.StoragePath
         img_data = base64.b64decode(base64_data)
-        img_array = np.frombuffer(img_data, np.uint8)
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-
-    if image_item.StoragePath.startswith('http://') or image_item.StoragePath.startswith('https://'):
+    elif image_item.StoragePath.startswith('http://') or image_item.StoragePath.startswith('https://'):
         import requests
         resp = requests.get(image_item.StoragePath, timeout=5)
-        img_array = np.frombuffer(resp.content, np.uint8)
-        return cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-
-    if os.path.isabs(image_item.StoragePath):
-        img_path = image_item.StoragePath
+        img_data = resp.content
     else:
-        img_path = os.path.join(settings.IMAGE_ROOT, image_item.StoragePath.lstrip('/'))
-    return cv2.imread(img_path)
+        img_path = image_item.StoragePath
+        if not os.path.isabs(img_path):
+            img_path = os.path.join(settings.IMAGE_ROOT, img_path.lstrip('/'))
+        if not with_header:
+            return cv2.imread(img_path), b""
+        try:
+            with open(img_path, "rb") as image_file:
+                img_data = image_file.read()
+        except OSError:
+            return None, b""
+        if not img_data:
+            return None, b""
+    img_array = np.frombuffer(img_data, np.uint8)
+    return cv2.imdecode(img_array, cv2.IMREAD_COLOR), img_data[:JPEG_HEADER_LIMIT] if with_header else b""
+
+
+def load_behavior_image(image_item):
+    return _load_behavior_image_with_header(image_item, with_header=False)[0]
 
 
 def build_teacher_result_list(behavior_results: Dict[str, List[ObjectPosition]], object_types: Dict[str, int]):
@@ -627,19 +639,40 @@ def build_teacher_result_list(behavior_results: Dict[str, List[ObjectPosition]],
     return result_list
 
 
-async def analyze_teacher_behavior_by_model(request: TeacherBehaviorRequest) -> TeacherBehaviorResponse:
-    """
-    老师行为分析主函数：使用 teacher_behavior.pt 输出站/坐/板书/讲授。
-    """
-    start_time = time.time()
-    timestamp = int(time.time())
-    logger.info(f"========== 开始老师行为模型分析 ========== 图片数量: {len(request.ImageList)}")
+async def analyze_teacher_behavior_by_model(
+    request: TeacherBehaviorRequest, capture: Optional[TeacherFrameCapture] = None,
+) -> TeacherBehaviorResponse:
+    """在调用方持有准入名额时，将阻塞检测放到线程中执行。"""
     from .capacity_service import increment_connection, increment_processed_images
     increment_connection()
     increment_processed_images(len(request.ImageList))
+    detection = asyncio.create_task(asyncio.to_thread(_analyze_teacher_behavior, request, capture))
+    try:
+        return await asyncio.shield(detection)
+    except asyncio.CancelledError:
+        # 请求取消后仍等检测线程退出，避免提前归还正在使用的 GPU 名额。
+        while not detection.done():
+            try:
+                await asyncio.shield(detection)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not detection.cancelled():
+            detection.exception()
+        raise
+
+
+def _analyze_teacher_behavior(
+    request: TeacherBehaviorRequest, capture: Optional[TeacherFrameCapture],
+) -> TeacherBehaviorResponse:
+    start_time = time.time()
+    timestamp = int(time.time())
+    logger.info(f"========== 开始老师行为模型分析 ========== 图片数量: {len(request.ImageList)}")
 
     processed_image_ids = []
     data_list = []
+    capture_seconds = 0.0
     total_stats = {
         'platform_person': 0,
         'standing': 0,
@@ -648,11 +681,14 @@ async def analyze_teacher_behavior_by_model(request: TeacherBehaviorRequest) -> 
         'teaching': 0
     }
 
-    for image_item in request.ImageList:
+    for frame_index, image_item in enumerate(request.ImageList):
         image_start_time = time.time()
         try:
             logger.debug(f"[老师行为模型] 开始处理图片 {image_item.ImageId}")
-            img = load_behavior_image(image_item)
+            if capture is not None and capture.wants_jpeg_header():
+                img, jpeg_header = _load_behavior_image_with_header(image_item, with_header=True)
+            else:
+                img, jpeg_header = load_behavior_image(image_item), b""
             if img is None:
                 logger.error(f"[老师行为模型] 图片解码失败: {image_item.ImageId}")
                 raise ValueError(f"无法读取图片: {image_item.ImageId}")
@@ -696,7 +732,13 @@ async def analyze_teacher_behavior_by_model(request: TeacherBehaviorRequest) -> 
             from fastapi import HTTPException
             raise HTTPException(status_code=500, detail=str(e))
 
-    use_time_ms = int((time.time() - start_time) * 1000)
+        if capture is not None:
+            # 增强复用原图与教师框，保留图像所用时间从基础检测计时中扣除。
+            capture_start = time.perf_counter()
+            capture.record(frame_index, img, behavior_results['platform_person'], jpeg_header)
+            capture_seconds += time.perf_counter() - capture_start
+
+    use_time_ms = int(max(0.0, time.time() - start_time - capture_seconds) * 1000)
     response = TeacherBehaviorResponse(
         StatusObject={
             "StatusString": "success" if processed_image_ids else "failed",

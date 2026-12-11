@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from statistics import mean
 from typing import AsyncIterator, Dict, List, Optional
@@ -26,14 +27,18 @@ class BatchAdmissionController:
         self.max_queue_size = max(0, int(max_queue_size))
         self.capabilities = capabilities or ["student_behavior", "teacher_behavior"]
         self.running_batches = 0
-        self.queued_batches = 0
+        # 按到达顺序交接名额，并通过等待对象直接移除已取消的请求。
+        self._waiters: OrderedDict[asyncio.Future[bool], None] = OrderedDict()
         self.success_count = 0
         self.failure_count = 0
         self.recent_failure_count = 0
         self.last_error: Optional[str] = None
         self._draining = False
         self._latencies_ms: List[float] = []
-        self._lock = asyncio.Lock()
+
+    @property
+    def queued_batches(self) -> int:
+        return len(self._waiters)
 
     @asynccontextmanager
     async def admit(
@@ -46,41 +51,72 @@ class BatchAdmissionController:
         start = time.perf_counter()
         try:
             yield
+        except asyncio.CancelledError:
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            self._leave(elapsed_ms, error="request cancelled")
+            raise
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - start) * 1000
-            await self._leave(elapsed_ms, error=str(exc))
+            self._leave(elapsed_ms, error=str(exc))
             raise
         else:
             elapsed_ms = (time.perf_counter() - start) * 1000
-            await self._leave(elapsed_ms, error=None)
+            self._leave(elapsed_ms, error=None)
 
     async def _enter(self, task_id: str, batch_id: str, stream_type: str, frame_count: int) -> None:
-        async with self._lock:
-            if self._draining:
-                raise BatchRejectedError(503, "VBAS 正在排空，拒绝新批次")
-            if self.running_batches >= self.max_concurrent_batches:
-                if self.max_queue_size <= 0:
-                    raise BatchRejectedError(429, "VBAS 当前满载")
-                if self.queued_batches >= self.max_queue_size:
-                    raise BatchRejectedError(503, "VBAS 本地队列已满")
-                raise BatchRejectedError(503, "VBAS 本地排队暂未启用")
+        # 状态由同一事件循环维护，检查容量和加入队列之间没有挂起点。
+        if self._draining:
+            raise BatchRejectedError(503, "VBAS 正在排空，拒绝新批次")
+        if self.running_batches < self.max_concurrent_batches:
             self.running_batches += 1
+            return
+        if self.max_queue_size <= 0:
+            raise BatchRejectedError(429, "VBAS 当前满载")
+        if self.queued_batches >= self.max_queue_size:
+            raise BatchRejectedError(503, "VBAS 本地队列已满")
 
-    async def _leave(self, elapsed_ms: float, error: Optional[str]) -> None:
-        async with self._lock:
-            self.running_batches = max(0, self.running_batches - 1)
-            self._latencies_ms.append(max(0.0, elapsed_ms))
-            self._latencies_ms = self._latencies_ms[-200:]
-            if error:
-                self.failure_count += 1
-                self.recent_failure_count += 1
-                self.last_error = error[:500]
+        waiter = asyncio.get_running_loop().create_future()
+        self._waiters[waiter] = None
+        try:
+            admitted = await waiter
+        except asyncio.CancelledError:
+            if waiter.done() and not waiter.cancelled() and waiter.result():
+                # 名额已交接但请求尚未恢复时取消，需要归还已分配的名额。
+                self._release_slot()
             else:
-                self.success_count += 1
-                self.recent_failure_count = 0
+                self._waiters.pop(waiter, None)
+            raise
+        if not admitted:
+            raise BatchRejectedError(503, "VBAS 正在排空，拒绝新批次")
+
+    def _release_slot(self) -> None:
+        # 同一事件循环内直接交接名额，防止新请求抢在队首之前进入。
+        while self._waiters:
+            waiter, _ = self._waiters.popitem(last=False)
+            if not waiter.done():
+                waiter.set_result(True)
+                return
+        self.running_batches -= 1
+
+    def _leave(self, elapsed_ms: float, error: Optional[str]) -> None:
+        self._release_slot()
+        self._latencies_ms.append(max(0.0, elapsed_ms))
+        self._latencies_ms = self._latencies_ms[-200:]
+        if error:
+            self.failure_count += 1
+            self.recent_failure_count += 1
+            self.last_error = error[:500]
+        else:
+            self.success_count += 1
+            self.recent_failure_count = 0
 
     def set_draining(self) -> None:
         self._draining = True
+        # 排空只拒绝尚在队列中的请求，已取得名额的批次继续完成。
+        for waiter in self._waiters:
+            if not waiter.done():
+                waiter.set_result(False)
+        self._waiters.clear()
 
     def set_up(self) -> None:
         self._draining = False

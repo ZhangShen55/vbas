@@ -13,9 +13,9 @@ BaseUrl = "http://127.0.0.1:8981"
 VisionOrchestratorBaseUrl = "http://127.0.0.1:9000"
 # 是否暴露旧 IAS 同步任务接口。
 VbasExposeLegacySyncTasks = false
-# 本地推理准入控制。MaxQueueSize=0 表示不开启本地排队。
+# 本地推理准入控制。MaxQueueSize 是每个实例可等待的批次数上限，0 表示不排队。
 MaxConcurrentBatches = 1
-MaxQueueSize = 0
+MaxQueueSize = 128
 # 注册和心跳配置。
 HeartbeatIntervalSeconds = 5
 HeartbeatTimeoutSeconds = 15

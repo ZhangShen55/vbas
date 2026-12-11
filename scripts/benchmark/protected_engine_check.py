@@ -3,10 +3,14 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
+
+try:
+    from .config import private_config
+except ImportError:
+    from config import private_config
 
 
 def main():
@@ -40,17 +44,15 @@ def main():
                 data[-1] ^= 1
                 path.write_bytes(data)
             with tempfile.TemporaryDirectory(prefix='vbas-engine-check-', dir='/dev/shm') as folder:
-                text = (root/'config.toml').read_text()
                 gpu = 'GPU-8c6b7efd-2b4f-04f3-db71-b50d2482fc49'
-                text = re.sub(r'^GPU_ID\s*=.*$', f'GPU_ID = "{gpu}"\nInferenceHalf = true', text, flags=re.M)
-                text = 'InferenceBackend = "tensorrt"\nEngineRoot = '+json.dumps(str(engine_root))+'\n'+text
-                prefix, protection = text.split('[ModelProtection]', 1)
-                for key, value in {'Enabled': True, 'EncryptedModelRoot': str(encrypted),
-                                   'DecryptedTempRoot': folder, 'KeyFile': str(secret_file),
-                                   'CleanupAfterLoad': True}.items():
-                    protection = re.sub(rf'^{key}\s*=.*$', f'{key} = {json.dumps(value)}', protection, flags=re.M)
                 config = args.output/f'config-{tampered}.toml'
-                config.write_text(prefix+'[ModelProtection]'+protection)
+                # 各校验子进程使用独立明文目录，避免沿用上一轮解密产物。
+                private_config(root / 'config.toml', config,
+                               root=dict(Device=gpu, InferenceHalf=True, InferenceBackend='tensorrt',
+                                         EngineRoot=str(engine_root)),
+                               ModelProtection=dict(Enabled=True, EncryptedModelRoot=str(encrypted),
+                                                    DecryptedTempRoot=folder, KeyFile=str(secret_file),
+                                                    CleanupAfterLoad=True))
                 command = "from core import settings as s; import cv2,pathlib; p=next(pathlib.Path('tests/teacher_test_img').rglob('*.jpg')); r=s.yolo_teacher_behavior_model.predict(cv2.imread(str(p)),verbose=False); assert r and r[0].boxes is not None; assert s.yolo_teacher_behavior_model.predictor.model.fp16; print('protected engine inference passed')"
                 with (args.output/f'child-{tampered}.log').open('w') as log:
                     code = subprocess.run([sys.executable, '-c', command], cwd=root,

@@ -10,7 +10,7 @@ INSTANCE_COUNT = 1
 WORKERS_PER_INSTANCE = 1
 
 # 正式模型只使用 TensorRT FP16；请在本机选择GPU UUID，外层可见性映射将被保留。
-GPU_ID = "0"
+Device = "cuda:0"
 InferenceBackend = "tensorrt"
 InferenceHalf = true
 # 模型包目录，留空加载项目 model/ 下的共享 Engine。
@@ -27,9 +27,9 @@ VisionOrchestratorBaseUrl = "" # 独立验证不向外部服务注册；部署�
 # 是否暴露旧 IAS 同步任务接口。
 VbasExposeLegacySyncTasks = false
 
-# 本地推理准入控制。MaxQueueSize=0 表示不开启本地排队，满载直接返回 busy。
+# 本地推理准入控制。MaxQueueSize 是每个实例可等待的批次数上限，0 表示不排队。
 MaxConcurrentBatches = 1
-MaxQueueSize = 0
+MaxQueueSize = 128
 
 # 注册和心跳配置。
 HeartbeatIntervalSeconds = 5
@@ -84,3 +84,9 @@ DecryptedTempRoot = "/dev/shm/vbas-models"
 KeyFile = "/dev/shm/vbas_model_key"
 # 模型加载成功后是否删除临时明文文件。
 CleanupAfterLoad = true
+
+[TeacherDepth]
+# 同时启停人体分割和深度模型。关闭时 VBAS 不加载增强资产或启动子进程。
+Enabled = false
+# Manifest = "model/teacher-depth.manifest.json"
+# Device = "GPU-<增强卡UUID>" # 缺省时继承基础检测使用的 GPU
